@@ -10,6 +10,9 @@ jobs:
   check-for-update:
     name: Check for Update
     runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      update: ${{ steps.versions.outputs.update }}
     steps:
       - name: Checkout fetter-py
         uses: actions/checkout@v4
@@ -17,23 +20,29 @@ jobs:
           repository: ${{ github.repository }}
           fetch-depth: 0
 
-      - name: Collect versions, fail if no updated needed
+      - name: Collect versions, fail if either is unavailable
+        id: versions
         run: |
-          export VERSION_FETTER_CRATES=$(curl -s https://crates.io/api/v1/crates/fetter | jq -r '.crate.max_stable_version')
+          set -o pipefail
+          # crates.io refuses curl's default user agent
+          VERSION_FETTER_CRATES=$(curl -sSf -A "$GITHUB_REPOSITORY" https://crates.io/api/v1/crates/fetter | jq -er '.crate.max_stable_version')
           echo "version crates: $VERSION_FETTER_CRATES"
-          export VERSION_FETTER_PYPI=$(curl -s https://pypi.org/pypi/fetter/json | jq -r '.info.version')
+          VERSION_FETTER_PYPI=$(curl -sSf https://pypi.org/pypi/fetter/json | jq -er '.info.version')
           echo "version pypi: $VERSION_FETTER_PYPI"
           if [ "$VERSION_FETTER_CRATES" == "$VERSION_FETTER_PYPI" ]; then
-            echo "update needed: no"
-            exit 1
+            UPDATE=no
           else
-            echo "update needed: yes"
+            UPDATE=yes
           fi
+          echo "update needed: $UPDATE"
+          echo "version=$VERSION_FETTER_CRATES" >> $GITHUB_OUTPUT
+          echo "update=$UPDATE" >> $GITHUB_OUTPUT
 
 
   update-content:
     name: Update Content
     needs: [check-for-update]
+    if: needs.check-for-update.outputs.update == 'yes'
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout fetter-py
@@ -51,8 +60,9 @@ jobs:
           ref: ${{ env.VERSION_FETTER_CRATES }}
 
       - name: Extract New Version
+        env:
+          VERSION_FETTER_CRATES: ${{ needs.check-for-update.outputs.version }}
         run: |
-          export VERSION_FETTER_CRATES=$(curl -s https://crates.io/api/v1/crates/fetter | jq -r '.crate.max_stable_version')
           echo "VERSION_FETTER_CRATES=$VERSION_FETTER_CRATES" >> $GITHUB_ENV
           export NAME_BRANCH="content-update-${VERSION_FETTER_CRATES}-${GITHUB_RUN_ID}"
           echo "NAME_BRANCH=$NAME_BRANCH" >> $GITHUB_ENV
